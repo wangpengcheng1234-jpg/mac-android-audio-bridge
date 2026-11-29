@@ -622,7 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // —— 音频参数（卡顿 / 电流声调这里，改动后重新 START 生效）
         // Auto：启动前实测网络抖动，自动选最低可用缓冲（推荐）
-        let bufferOptions = ["Auto", "50 ms", "100 ms", "200 ms", "350 ms", "500 ms", "视频"]
+        let bufferOptions = ["Auto", "25 ms", "50 ms", "100 ms", "200 ms", "350 ms", "500 ms", "视频"]
         let bitrateOptions = ["96K", "128K", "192K", "256K", "320K"]
         let codecOptions = ["opus", "aac", "flac", "raw"]
         let engineOptions = ["Native", "Legacy"]
@@ -1481,7 +1481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dev = activeDevice, !dev.contains(":") {
             rttValue.stringValue = "USB 直连"
             rttValue.textColor = C_GREEN
-            rttHint.stringValue = "无网络传输 · 抖动≈0 · 缓冲按最低档 50ms"
+            rttHint.stringValue = "无网络传输 · 抖动≈0 · Auto 可下探至 ≈24ms"
             rttHint.textColor = C_DIM
             return
         }
@@ -1542,10 +1542,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Auto 缓冲起始值：只做粗略估计，真正的下限由播放器在播放过程中自行下探学习。
-    /// USB 无网络传输，从 40 ms 起；Wi-Fi 按 ping 最坏 RTT 估一个偏保守的起点，
-    /// 之后播放器会二分下探到当前环境能稳住的最低值，不再强制下限。
+    /// USB 无网络传输，从 30 ms 起（一个 opus 包间隔 + 余量）；Wi-Fi 按 ping 最坏 RTT
+    /// 估一个偏保守的起点，之后播放器会二分下探到当前环境能稳住的最低值。
     func measureAutoBuffer(device: String) -> Int {
-        guard device.contains(":") else { return 40 }
+        guard device.contains(":") else { return 30 }
         let ip = String(device.split(separator: ":")[0])
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/sbin/ping")
@@ -1784,9 +1784,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return result
     }
 
+    /// 按传输方式套用默认编码：USB 用 raw 省掉编码器定帧延迟（1536 Kbps 对 USB 无压力），
+    /// Wi-Fi 用 opus 控制带宽。用户显式选过 aac / flac 时不覆盖。
+    private func applyTransportCodecDefault(usb: Bool) {
+        let current = codecPopup.titleOfSelectedItem ?? "opus"
+        let target = usb ? "raw" : "opus"
+        guard current != target, (usb ? current == "opus" : current == "raw") else { return }
+        codecPopup.selectItem(withTitle: target)
+        codecChanged()
+        appendDiagnostic("传输 \(usb ? "USB" : "Wi-Fi")：Codec 自动切换为 \(target)")
+    }
+
     /// 点击设备卡片：绿环已由卡片动画显示，稍作停留后收起设备条并自动连接
     func handleDeviceSelect(_ device: FoundDevice) {
         guard !sessionActive else { return }
+        applyTransportCodecDefault(usb: device.kind == .usb)
         pendingDevice = device
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
             self?.collapseAndConnect()
@@ -1796,6 +1808,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 手动输入 IP：构造成一台待连接的无线设备
     func handleManualIP(_ ip: String) {
         lastIP = ip
+        applyTransportCodecDefault(usb: false)
         pendingDevice = FoundDevice(serial: "\(ip):5555", title: ip,
                                     subtitle: "手动指定", kind: .wifiDiscovered)
         collapseAndConnect()
@@ -2125,7 +2138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard self.isCurrentSession(id), !self.stopping else { return }
                     do {
                         let player = try CoreAudioPlayer(targetBufferMs: bufferMs,
-                                                         autoBuffer: bufferChoice.hasPrefix("Auto"))
+                                                         autoBuffer: bufferChoice.hasPrefix("Auto"),
+                                                         wired: !device.contains(":"))
                         player.onFirstPCM = { [weak self] in
                             self?.markStreaming(session: id, engine: engine, codec: codec)
                         }

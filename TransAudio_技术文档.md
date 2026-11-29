@@ -1,6 +1,6 @@
 # TransAudio 技术文档
 
-> 版本 2.16 · macOS 14+ · Apple Silicon (arm64)
+> 版本 2.18 · macOS 14+ · Apple Silicon (arm64)
 > 本文基于当前源码撰写，覆盖核心功能、界面实现与技术路线。
 
 ---
@@ -69,8 +69,9 @@ enum DeviceKind {
 
 ### 2.2 音频桥接
 
-- 四种编码：`opus`（默认）/ `aac` / `flac` / `raw`
+- 四种编码：`opus`（Wi-Fi 默认）/ `aac` / `flac` / `raw`（USB 默认）
 - 码率档位：96K / 128K（默认）/ 192K / 256K / 320K
+- 选中 USB 设备时自动把编码切到 `raw`（省掉编码器定帧延迟，1536 Kbps 对 USB 无压力）；选中 Wi-Fi 设备时若编码仍是 `raw` 则切回 `opus`。手动选过 `aac` / `flac` 的场景不会被覆盖
 - 两种引擎：**Native**（`scrcpy-coreaudio`，音频专用分支）与 **Legacy**（官方 scrcpy）
 - 桥接期间把 Mac 默认输出设为手机音频的播放目标，会话结束自动恢复手机本地音量
 
@@ -80,8 +81,8 @@ enum DeviceKind {
 
 | 档位 | 行为 |
 |---|---|
-| Auto | 启动前实测网络抖动，自动选最低可用缓冲；持续监控并动态下探/抬高 |
-| 50 / 100 / 200 / 350 / 500 ms | 固定缓冲，不自动调整 |
+| Auto | 启动前实测网络抖动，自动选最低可用缓冲；持续监控并动态下探/抬高。USB 从 30 ms 起、稳定窗口 12 秒，约 24 秒收敛到 24 ms；Wi-Fi 从 ping 估算值起、稳定窗口 60 秒 |
+| 25 / 50 / 100 / 200 / 350 / 500 ms | 固定缓冲，不自动调整。25 ms 是有线专用极限档，只比一个 opus 包间隔多 5 ms 余量 |
 | 视频 | 固定 350ms，禁用自动下探，优先稳定 |
 
 ### 2.4 状态监控
@@ -470,8 +471,8 @@ AVAudioEngine
 每秒采样一次 ring 水位：
 
 - 记录最大水位与次大水位（用次大值而非最大值，避免单个孤立尖峰把起始缓冲顶高）
-- 稳定窗口 60 秒无欠载 → 下探一档
-- 出现欠载 → 抬高缓冲
+- 稳定窗口内无欠载 → 二分下探一档。USB 为 12 秒，Wi-Fi 为 60 秒：有线链路抖动远小于无线，长窗口只会白白拖慢收敛
+- 出现欠载 → 抬高缓冲，并把当前值记为新的下界
 
 目标是「在可接受延迟内容忍网络抖动」，而不是盲目追最低延迟。
 
@@ -580,7 +581,7 @@ guard let list = IOPSCopyPowerSourcesList(info)?.takeUnretainedValue() as? [Any]
 ```xml
 <key>CFBundleExecutable</key><string>TransAudio</string>
 <key>CFBundleIdentifier</key><string>local.macaudio.phone</string>
-<key>CFBundleShortVersionString</key><string>2.16</string>
+<key>CFBundleShortVersionString</key><string>2.18</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key>
 <string>用于通过 Wi-Fi 连接手机并接收音频</string>
@@ -604,13 +605,15 @@ Android `REMOTE_SUBMIX` 只推裸 PCM，不含视频流、不含采集时间戳�
 
 ### 7.3 延迟量级
 
-USB 链路实测总延迟约 **80–240 ms**，构成如下：
+USB 链路实测总延迟约 **75–120 ms**（Auto 收敛后），构成如下：
 
 ```
-采集 20–50ms → 编码 20ms → 传输 2–10ms → ring 缓冲 → 输出 2.7–21ms
+采集 20–50ms → 编码 0–20ms → 传输 2–10ms → ring 缓冲 24ms → 输出 2.7ms
 ```
 
-主要变量是 ring 缓冲档位。
+- 编码项：USB 默认 `raw` 时为 0，手动选 `opus` 时约 20 ms
+- ring 项：Auto 在 USB 上约 24 秒收敛到 24 ms；固定档最低 25 ms。20 ms 已是一个 opus 包间隔，再低必然周期性欠载
+- 采集 20–50 ms 是手机端 `AudioRecord` 的固有块大小，不重编 `scrcpy-server` 无法压缩
 
 ### 7.4 ad-hoc 签名的副作用
 
@@ -639,4 +642,4 @@ USB 链路实测总延迟约 **80–240 ms**，构成如下：
 
 ---
 
-*文档版本对应 TransAudio 2.16 (build 27)。代码中的行号会随版本变化，请以函数名为定位依据。*
+*文档版本对应 TransAudio 2.18 (build 29)。代码中的行号会随版本变化，请以函数名为定位依据。*

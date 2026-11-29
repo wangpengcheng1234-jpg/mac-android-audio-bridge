@@ -73,8 +73,9 @@ final class CoreAudioPlayer {
     private var minAvailableFrames = Int.max
     private var lastUnderflowEvents: UInt64 = 0
     private var adaptationCooldown = 0
-    /// 判定稳定所需的连续秒数
-    private let stableWindow = 60
+    /// 判定稳定所需的连续秒数：USB 链路抖动远小于 Wi-Fi，
+    /// 12 秒即可确认稳定并继续下探；Wi-Fi 仍保留 60 秒避免被单次抖动误导
+    private let stableWindow: Int
     private var currentRatePPM: Int32 = 1_000_000
     /// 水位慢速积分修正（消除稳态偏差，减少周期性欠载）
     private var waterLevelBiasPPM: Int32 = 0
@@ -93,8 +94,9 @@ final class CoreAudioPlayer {
     var onFailure: ((String) -> Void)?
     var onTargetBufferChange: ((Int) -> Void)?
 
-    init(targetBufferMs: Int, autoBuffer: Bool) throws {
+    init(targetBufferMs: Int, autoBuffer: Bool, wired: Bool) throws {
         self.autoBuffer = autoBuffer
+        self.stableWindow = wired ? 12 : 60
         self.targetBufferMs = min(500, max(20, targetBufferMs))
         self.bestStableMs = self.targetBufferMs
         self.floorMs = hardFloorMs
