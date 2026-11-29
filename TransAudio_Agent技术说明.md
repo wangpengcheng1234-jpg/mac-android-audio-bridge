@@ -58,7 +58,22 @@
 3. 未在改码前单独输出一次 diff 预告，依赖方案描述作为批准依据。信息量够但不理想，后续改为「改动清单 + 影响面」两行说明。
 4. 文档中「USB 延迟 80–240 ms」与「Wi-Fi Auto 下限 100 ms」等旧表述已与代码不符，本次才一并修正。经验：每次改缓冲策略后，必须同步 README、技术文档、产生文件说明三处，否则技术债会累积。
 
-## 八、后续可做（未实施）
+## 八、发布与安装流程（本会话新增）
+
+固定顺序：改版本号 → 重新构建 → 打 zip → 提交推送 → 建 Release → 覆盖安装 → 校验。
+
+1. 版本号只改 `packaging/Info.plist` 的 `CFBundleShortVersionString` / `CFBundleVersion`，并同步技术文档的版本声明。
+2. 构建后必须校验产物版本：`PlistBuddy -c "Print :CFBundleShortVersionString" dist/TransAudio.app/Contents/Info.plist`。
+3. 打包用 `ditto -c -k --keepParent`，不用 `zip`（保留资源分叉与权限）。
+4. 提交前用 `git status --short` 确认没有把 gitignore 的个人文档（产生文件说明、debug 文档）带入。
+5. `gh release create <tag> <asset> --title ... --notes-file ...`，说明写入 `/tmp`，不污染仓库。
+6. 安装不能 `rm -rf /Applications/...`：工具对删除路径有白名单，`/Applications` 不在其中，即使关闭沙箱也会被拒绝。
+   正确做法是 `ditto dist/TransAudio.app /Applications/TransAudio.app` 直接覆盖；覆盖后必须验证：
+   - `codesign --verify --deep --strict` 通过
+   - `diff` 两侧 `find . -type f` 文件清单一致（确认没有旧版本残留）
+7. 覆盖安装前先用 `osascript -e 'tell application "TransAudio" to quit'` 正常退出，让会话清理与手机音量恢复逻辑跑完；不要 `kill -9`。
+
+## 九、后续可做（未实施）
 
 - 重编 `scrcpy-server`，缩小 `AudioRecord` 读取块与送包间隔，可再压 20–30 ms；
   代价是重新打补丁、重签、多机型验证，且需确认不会引入采集端丢帧。
