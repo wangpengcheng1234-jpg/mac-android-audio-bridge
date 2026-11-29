@@ -179,7 +179,18 @@ size_t pcm_ring_write_interleaved(PCMRingBuffer *ring, const float *samples,
                                                memory_order_relaxed);
     uint64_t used = writeIndex - readIndex;
     if (used >= ring->capacity) {
-        return 0;
+        // 溢出：静默丢弃会让 ring 里留的全是最旧数据，播放内容越来越滞后。
+        // 这里丢弃最旧的一半、保留最新数据，水位立刻回落且内容保持实时。
+        uint64_t keep = ring->capacity / 2;
+        uint64_t newRead = writeIndex > keep ? writeIndex - keep : 0;
+        atomic_store_explicit(&ring->readPosition, newRead << 32,
+                              memory_order_release);
+        atomic_fetch_add_explicit(&ring->overflowEvents, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&ring->overflowFrames,
+                                  (size_t) (ring->capacity - keep),
+                                  memory_order_relaxed);
+        readIndex = newRead;
+        used = writeIndex - readIndex;
     }
     size_t available = ring->capacity - (size_t) used;
     size_t count = frameCount < available ? frameCount : available;
@@ -230,6 +241,19 @@ uint32_t pcm_ring_render(PCMRingBuffer *ring, float *left, float *right,
     if (state == PCMRingStatePriming || state == PCMRingStateRebuffering) {
         size_t target = atomic_load_explicit(&ring->targetFrames,
                                              memory_order_acquire);
+        if (state == PCMRingStateRebuffering) {
+            // 欠载恢复不该等满整个 target：Buffering 350ms 档位下，
+            // 每次网络抖动都会变成 350ms 静音（表现为「每隔几秒断一下」）。
+            // 恢复门槛降到 target/3，下限 50 ms、上限不超过 target。
+            size_t recover = target / 3;
+            if (recover < 2400) {
+                recover = 2400;
+            }
+            if (recover > target) {
+                recover = target;
+            }
+            target = recover;
+        }
         if (available < target || available == 0) {
             return 0;
         }
@@ -261,7 +285,9 @@ uint32_t pcm_ring_render(PCMRingBuffer *ring, float *left, float *right,
                 size_t fade = produced < PCM_RING_FADE_FRAMES ? produced
                                                              : PCM_RING_FADE_FRAMES;
                 for (size_t i = 0; i < fade; ++i) {
-                    float g = (float) i / (float) fade;
+                    // 从满幅线性衰减到 0：i=0 保持原幅度，最后一帧归零。
+                    // 之前写成 i/fade（0→1）方向相反，会在段首制造一次归零阶跃。
+                    float g = 1.0f - (float) i / (float) fade;
                     size_t idx = produced - fade + i;
                     left[idx] *= g;
                     right[idx] *= g;
@@ -334,7 +360,7 @@ uint32_t pcm_ring_render(PCMRingBuffer *ring, float *left, float *right,
         state = PCMRingStateRebuffering;
         atomic_store_explicit(&ring->state, state, memory_order_release);
     }
-    return state;
+    return (uint32_t) produced;
 }
 
 size_t pcm_ring_available_frames(const PCMRingBuffer *ring) {

@@ -119,6 +119,7 @@ func textLabel(_ s: String, color: NSColor, size: CGFloat = 12, bold: Bool = fal
 func keyRow(_ key: String, _ value: NSTextField) -> NSStackView {
     let k = textLabel(key, color: C_DIM, size: 12)
     k.widthAnchor.constraint(equalToConstant: 132).isActive = true
+    value.maximumNumberOfLines = 1  // 防御：长文本截断而非换行撑高窗口
     let row = NSStackView(views: [k, value])
     row.orientation = .horizontal
     row.alignment = .centerY
@@ -621,7 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // —— 音频参数（卡顿 / 电流声调这里，改动后重新 START 生效）
         // Auto：启动前实测网络抖动，自动选最低可用缓冲（推荐）
-        let bufferOptions = ["Auto", "50 ms", "100 ms", "200 ms", "350 ms", "500 ms"]
+        let bufferOptions = ["Auto", "50 ms", "100 ms", "200 ms", "350 ms", "500 ms", "视频"]
         let bitrateOptions = ["96K", "128K", "192K", "256K", "320K"]
         let codecOptions = ["opus", "aac", "flac", "raw"]
         let engineOptions = ["Native", "Legacy"]
@@ -761,10 +762,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// macOS 上 adb 守护进程（fork-server）会被系统判定为“无本地网络权限”，
     /// 导致 adb connect 一律返回 No route to host。这里改成由本 App 托管
     /// `adb -L tcp:5037 nodaemon server` 子进程，权限随 App 一起生效。
+    /// adb server 全量检查的节流时间。server 正常运行时会在上面提前 return，
+    /// 只有在 server 不在时才走 kill/restart + 2 秒等待；没有节流会导致
+    /// 每次 adb 调用都重复这一整套流程，把所有并发请求串行阻塞住。
+    private var lastServerCheckAt = Date.distantPast
+
     private func ensureADBServer() {
         adbServerLock.lock()
         defer { adbServerLock.unlock() }
         if let p = adbServerProcess, p.isRunning { return }
+        if Date().timeIntervalSince(lastServerCheckAt) < 3 { return }
+        lastServerCheckAt = Date()
 
         // 先关掉可能存在的守护进程，否则 5037 被占用，nodaemon 起不来
         let kill = Process()
@@ -797,13 +805,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = Pipe()
+        // 用信号量阻塞等待进程退出。之前是 while + usleep(20ms) 忙等，
+        // 每次 adb 调用都让一个线程以 50 Hz 空转取时间戳，多路并发时白白占 CPU。
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
         do { try p.run() } catch { return "" }
         // adb 对不可达地址可能长时间不返回，超过时限直接终止，避免整个扫描卡死
-        let deadline = Date().addingTimeInterval(timeout)
-        while p.isRunning && Date() < deadline { usleep(20_000) }
-        if p.isRunning {
+        if done.wait(timeout: .now() + timeout) == .timedOut {
             p.terminate()
-            usleep(150_000)
+            _ = done.wait(timeout: .now() + 0.3)
         }
         let d = pipe.fileHandleForReading.readDataToEndOfFile()
         return String(data: d, encoding: .utf8) ?? ""
@@ -2084,6 +2094,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.statusValue.stringValue = "MEASURING…"
                 }
                 bufferMs = self.measureAutoBuffer(device: device)
+            } else if bufferChoice == "视频" {
+                bufferMs = 350  // 视频模式：固定大缓冲，禁用自动下探，优先稳定
             } else {
                 bufferMs = Int(bufferChoice.replacingOccurrences(of: " ms", with: "")) ?? 100
             }

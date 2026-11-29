@@ -173,8 +173,8 @@ final class CoreAudioPlayer {
                 throw NSError(domain: "CoreAudioPlayer", code: Int(status),
                               userInfo: [NSLocalizedDescriptionKey: "无法绑定当前 Mac 输出设备（\(status)）"])
             }
-            // 先把设备缓冲压到 128 帧再启动，省 4~8 ms 输出延迟
-            tuneDeviceBuffer(deviceID)
+            // 缓冲档位决定设备缓冲：低延迟档压到 128 帧，稳定档放宽以减少回调抖动
+            tuneDeviceBuffer(deviceID, desiredFrames: preferredDeviceBufferFrames())
             engine.prepare()
             try engine.start()
             startControlTimer()
@@ -264,7 +264,7 @@ final class CoreAudioPlayer {
             onEngineEvent?("输出设备切换失败：绑定 \(newName) 返回 \(st)")
             return
         }
-        tuneDeviceBuffer(newID)
+        tuneDeviceBuffer(newID, desiredFrames: preferredDeviceBufferFrames())
         engine.prepare()
         do {
             try engine.start()
@@ -433,8 +433,11 @@ final class CoreAudioPlayer {
     private func readConnection(_ fd: Int32) {
         var header: [UInt8] = []
         header.reserveCapacity(Self.protocolHeaderSize)
-        var pending: [UInt8] = []
-        pending.reserveCapacity(Self.bytesPerFrame * 2)
+        // 只保留「不足一帧」的尾部字节（≤7 字节）。之前的实现用 pending 数组
+        // 做 append + removeFirst，每次收包都要搬移整块内存；这里改成定长 carry，
+        // 主体数据直接从接收缓冲区写进环形缓冲，零搬移。
+        var carry = [UInt8](repeating: 0, count: Self.bytesPerFrame)
+        var carryCount = 0
         var receiveBuffer = [UInt8](repeating: 0, count: 64 * 1024)
 
         while isRunning() {
@@ -483,22 +486,48 @@ final class CoreAudioPlayer {
                 }
             }
             guard offset < count else { continue }
-            let pcmBytes = count - offset
-            pcm_ring_note_received_bytes(ring, pcmBytes)
-            pending.append(contentsOf: receiveBuffer[offset..<count])
-            let frameBytes = pending.count / Self.bytesPerFrame * Self.bytesPerFrame
-            guard frameBytes > 0 else { continue }
+            pcm_ring_note_received_bytes(ring, count - offset)
 
-            let written = pending.withUnsafeBytes { rawBuffer -> Int in
-                let samples = rawBuffer.baseAddress!.assumingMemoryBound(to: Float.self)
-                return pcm_ring_write_interleaved(ring, samples, frameBytes / Self.bytesPerFrame)
+            var consumed = offset
+            // 1) 先补齐上一包遗留的不足一帧的字节
+            if carryCount > 0 {
+                let need = Self.bytesPerFrame - carryCount
+                let take = min(need, count - consumed)
+                carry.replaceSubrange(carryCount..<(carryCount + take),
+                                      with: receiveBuffer[consumed..<(consumed + take)])
+                carryCount += take
+                consumed += take
+                if carryCount == Self.bytesPerFrame {
+                    carry.withUnsafeBytes { rawBuffer in
+                        let samples = rawBuffer.baseAddress!.assumingMemoryBound(to: Float.self)
+                        if pcm_ring_write_interleaved(ring, samples, 1) < 1, isRunning() {
+                            pcm_ring_note_overflow(ring, 1)
+                        }
+                    }
+                    carryCount = 0
+                }
             }
-            let frames = frameBytes / Self.bytesPerFrame
-            // 停止过程中 ring 已拒收，剩余数据不算真实溢出
-            if written < frames, isRunning() {
-                pcm_ring_note_overflow(ring, frames - written)
+            // 2) 主体按整帧直接写入环形缓冲
+            let remaining = count - consumed
+            let wholeFrames = remaining / Self.bytesPerFrame
+            if wholeFrames > 0 {
+                let written = receiveBuffer.withUnsafeBytes { rawBuffer -> Int in
+                    let base = rawBuffer.baseAddress!.advanced(by: consumed)
+                    let samples = base.assumingMemoryBound(to: Float.self)
+                    return pcm_ring_write_interleaved(ring, samples, wholeFrames)
+                }
+                // 停止过程中 ring 已拒收，剩余数据不算真实溢出
+                if written < wholeFrames, isRunning() {
+                    pcm_ring_note_overflow(ring, wholeFrames - written)
+                }
+                consumed += wholeFrames * Self.bytesPerFrame
             }
-            pending.removeFirst(frameBytes)
+            // 3) 尾部不足一帧的字节留到下次
+            let tail = count - consumed
+            if tail > 0 {
+                carry.replaceSubrange(0..<tail, with: receiveBuffer[consumed..<count])
+                carryCount = tail
+            }
 
             if !firstPCMReceived {
                 firstPCMReceived = true
@@ -643,9 +672,22 @@ final class CoreAudioPlayer {
         DispatchQueue.main.async { self.onTargetBufferChange?(target) }
     }
 
-    /// 输出设备缓冲压到 128 帧（48 kHz 下约 2.7 ms），会话结束恢复原值。
-    /// 只影响本机 CoreAudio 输出延迟，不改变系统音量与采样率。
-    private func tuneDeviceBuffer(_ device: AudioDeviceID) {
+    /// 输出设备缓冲按档位设置。
+    ///
+    /// 128 帧在 48 kHz 下只有 2.67 ms：渲染回调必须每 2.67 ms 准时发生，
+    /// 系统任何调度抖动（时间同步、Wi-Fi 中断、Spotlight 索引）都会错过回调，
+    /// 输出一段静音 —— 这就是低频咔哒的来源之一。对 200 ms 以上的缓冲档位，
+    /// 压到 128 帧只省几毫秒延迟，却把稳定性风险放大数倍，得不偿失。
+    /// 当前缓冲档位对应的建议设备缓冲帧数。
+    /// 低延迟档（<150ms）才压到 128 帧换延迟；200ms 以上档位放宽，
+    /// 让渲染回调有足够余量吸收系统调度抖动。
+    private func preferredDeviceBufferFrames() -> UInt32 {
+        if targetBufferMs >= 300 { return 1024 }   // 21.3 ms
+        if targetBufferMs >= 150 { return 512 }    // 10.7 ms
+        return 128                                 // 2.67 ms
+    }
+
+    private func tuneDeviceBuffer(_ device: AudioDeviceID, desiredFrames: UInt32) {
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyBufferFrameSize,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -653,9 +695,9 @@ final class CoreAudioPlayer {
         var current: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &current) == noErr,
-              current > 128 else { return }
+              current > desiredFrames else { return }
 
-        var want: UInt32 = 128
+        var want = desiredFrames
         guard AudioObjectSetPropertyData(device, &addr, 0, nil, size, &want) == noErr else { return }
 
         var applied: UInt32 = 0
