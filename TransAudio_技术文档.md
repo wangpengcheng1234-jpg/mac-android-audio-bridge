@@ -1,6 +1,6 @@
 # TransAudio 技术文档
 
-> 版本 2.18 · macOS 14+ · Apple Silicon (arm64)
+> 版本 2.19 · macOS 14+ · Apple Silicon (arm64)
 > 本文基于当前源码撰写，覆盖核心功能、界面实现与技术路线。
 
 ---
@@ -581,7 +581,7 @@ guard let list = IOPSCopyPowerSourcesList(info)?.takeUnretainedValue() as? [Any]
 ```xml
 <key>CFBundleExecutable</key><string>TransAudio</string>
 <key>CFBundleIdentifier</key><string>local.macaudio.phone</string>
-<key>CFBundleShortVersionString</key><string>2.18</string>
+<key>CFBundleShortVersionString</key><string>2.19</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSLocalNetworkUsageDescription</key>
 <string>用于通过 Wi-Fi 连接手机并接收音频</string>
@@ -642,4 +642,4 @@ USB 链路实测总延迟约 **75–120 ms**（Auto 收敛后），构成如下�
 
 ---
 
-*文档版本对应 TransAudio 2.18 (build 29)。代码中的行号会随版本变化，请以函数名为定位依据。*
+*文档版本对应 TransAudio 2.19 (build 30)。代码中的行号会随版本变化，请以函数名为定位依据。*

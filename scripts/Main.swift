@@ -52,8 +52,14 @@ let C_YELLOW  = NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.25, alpha: 1)
 let C_RED     = NSColor(calibratedRed: 1.00, green: 0.33, blue: 0.33, alpha: 1)
 let C_BLUE    = NSColor(calibratedRed: 0.42, green: 0.62, blue: 1.00, alpha: 1)
 
+/// 等宽字体获取器。
+/// NSFont.monospacedSystemFont 声明为 nullable，极端情况下（字体缺失或系统状态异常）
+/// 可能返回 nil；这里给一个永远非 nil 的兜底，release 构建下避免 nil 被桥接进
+/// NSDictionary（NSDictionary 拒绝 nil 对象）导致的 NSInvalidArgumentException。
+/// 这是 PanelView.draw / DeviceStrip 等所有面板绘制的共同调用者。
 func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
     NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+        ?? NSFont.systemFont(ofSize: size, weight: weight)
 }
 
 // MARK: - 面板（仿 rich.Panel 的描边）
