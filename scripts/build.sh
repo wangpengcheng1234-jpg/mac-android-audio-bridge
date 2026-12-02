@@ -55,6 +55,10 @@ else
 fi
 
 echo "==> 由内到外临时签名"
+# 清理 AppleDouble (._*) / .DS_Store：这些文件会让 codesign 报
+# "code object is not signed at all"，导致 Info.plist 未绑定到签名，
+# 进而使 macOS TCC 隐私权限（如 Local Network）无法匹配到本 App。
+find "$BUNDLE" \( -name '._*' -o -name '.DS_Store' \) -delete 2>/dev/null || true
 if [ -d "$BUNDLE/Contents/Resources/scrcpy" ]; then
   for helper in adb scrcpy scrcpy-coreaudio; do
     HELPER="$BUNDLE/Contents/Resources/scrcpy/$helper"

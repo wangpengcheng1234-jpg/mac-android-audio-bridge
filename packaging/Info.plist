@@ -26,6 +26,11 @@
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_adb._tcp</string>
+		<string>_adb-tls-connect._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于通过 Wi-Fi 连接手机并接收音频</string>
 	<key>NSPrincipalClass</key>
