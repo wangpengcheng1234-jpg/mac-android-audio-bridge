@@ -557,6 +557,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             headerLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
 
+        // 版本号小标签，右侧对齐
+        let bundleVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let versionLabel = textLabel("v\(bundleVer)", color: C_DIM, size: 11)
+        versionLabel.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(versionLabel)
+        NSLayoutConstraint.activate([
+            versionLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            versionLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor)
+        ])
+
         // —— 左面板：System Info
         let leftRows = [
             keyRow("Target Device: ", deviceValue),
@@ -1553,6 +1563,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func measureAutoBuffer(device: String) -> Int {
         guard device.contains(":") else { return 30 }
         let ip = String(device.split(separator: ":")[0])
+
+        // LAN 私网段快速路径：局域网抖动特征是低 RTT + 偶发尖峰，
+        // 不需要从 ping RTT+40ms 保守起步，直接给够 60ms（一个 opus/aac 包间隔 + 余量），
+        // 让播放器在 30s 稳定窗口内自行下探到最优值。
+        if isPrivateLAN(ip) {
+            let chosen = 60
+            self.appendDiagnostic("Auto LAN检测: 私网段\(ip), 起始\(chosen)ms, 稳定窗口30s")
+            DispatchQueue.main.async {
+                self.rttHint.stringValue = "Auto · LAN 模式 · 起始 \(chosen) ms（会自动下探）"
+                self.rttHint.textColor = C_CYAN
+            }
+            return chosen
+        }
+
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/sbin/ping")
         p.arguments = ["-c", "10", "-i", "0.2", ip]
@@ -1591,6 +1615,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.rttHint.textColor = C_YELLOW
         }
         return 120
+    }
+
+    /// RFC1918 私网段检测：判断给定 IP 是否属于 LAN 私网（10.x / 172.16-31.x / 192.168.x）。
+    /// 用于 Auto 缓冲算法在同 LAN 场景下采用更激进的起始值 + 更短稳定窗口。
+    func isPrivateLAN(_ ip: String) -> Bool {
+        let octets = ip.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4 else { return false }
+        switch octets[0] {
+        case 10: return true
+        case 172 where (16...31).contains(octets[1]): return true
+        case 192 where octets[1] == 168: return true
+        default: return false
+        }
     }
 
     /// 传输中禁用参数下拉（改动需重新 START 才生效）
@@ -2143,9 +2180,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.sync {
                     guard self.isCurrentSession(id), !self.stopping else { return }
                     do {
+                        let isLAN = device.contains(":") && isPrivateLAN(String(device.split(separator: ":")[0]))
                         let player = try CoreAudioPlayer(targetBufferMs: bufferMs,
                                                          autoBuffer: bufferChoice.hasPrefix("Auto"),
-                                                         wired: !device.contains(":"))
+                                                         wired: !device.contains(":"),
+                                                         lanOptimized: isLAN)
                         player.onFirstPCM = { [weak self] in
                             self?.markStreaming(session: id, engine: engine, codec: codec)
                         }

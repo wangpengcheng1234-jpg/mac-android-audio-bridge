@@ -94,9 +94,13 @@ final class CoreAudioPlayer {
     var onFailure: ((String) -> Void)?
     var onTargetBufferChange: ((Int) -> Void)?
 
-    init(targetBufferMs: Int, autoBuffer: Bool, wired: Bool) throws {
+    init(targetBufferMs: Int, autoBuffer: Bool, wired: Bool, lanOptimized: Bool = false) throws {
         self.autoBuffer = autoBuffer
-        self.stableWindow = wired ? 12 : 60
+        if lanOptimized {
+            self.stableWindow = 30
+        } else {
+            self.stableWindow = wired ? 12 : 60
+        }
         self.targetBufferMs = min(500, max(20, targetBufferMs))
         self.bestStableMs = self.targetBufferMs
         self.floorMs = hardFloorMs
